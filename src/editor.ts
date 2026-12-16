@@ -1,16 +1,11 @@
 import Codemirror from "codemirror";
-import { $ } from "./dom";
-import {
-  SCHEMA_ELEMENT,
-  QUERY_ELEMENT,
-  COMPILED_QUERY_ELEMENT,
-  EXECUTION_RESULT_ELEMENT,
-  RESOLVERS_ELEMENT,
-} from "./constants";
 
 import "codemirror/mode/javascript/javascript";
 import "codemirror/addon/edit/closebrackets";
 import "codemirror-graphql/mode";
+
+export const THEME = "seti";
+export const TAB_SIZE = 2;
 
 export function makeEditor(
   el: HTMLElement,
@@ -18,11 +13,11 @@ export function makeEditor(
 ) {
   return {
     el,
-    editor: Codemirror(el, opts),
+    editor: Codemirror(el, { tabSize: TAB_SIZE, theme: THEME, ...opts }),
   };
 }
 
-const defaultSchema = `
+export const defaultSchema = `
 type Query {
   product(id: ID!): Product
 }
@@ -40,7 +35,7 @@ type ProductDisplayPrice {
 }
 `.trim();
 
-const defaultResolvers = `
+export const defaultResolvers = `
 const resolvers = {
   Query: {
     product(_, {id}) {
@@ -60,9 +55,9 @@ const resolvers = {
 }
 `.trim();
 
-const defaultQuery = `
-query card {
-  product(id: "foo") {
+export const defaultDocument = `
+query card($id: ID!) {
+  product(id: $id) {
     name
     displayPrice {
       formatted
@@ -71,53 +66,8 @@ query card {
 }
 `.trim();
 
-export default function makeEditors(showDebuggingTools: boolean) {
-  const schemaEl = $(SCHEMA_ELEMENT);
-  const resolversEl = $(RESOLVERS_ELEMENT);
-  const queryEl = $(QUERY_ELEMENT);
-  const compiledQueryEl = $(COMPILED_QUERY_ELEMENT);
-  const exectionResultEl = $(EXECUTION_RESULT_ELEMENT);
-
-  const theme = "seti";
-  const tabSize = 2;
-
-  return {
-    schema: makeEditor(schemaEl, {
-      value: defaultSchema,
-      mode: "graphql",
-      tabSize,
-      theme,
-      autoCloseBrackets: "",
-    }),
-    resolvers: makeEditor(resolversEl, {
-      value: defaultResolvers,
-      mode: "javascript",
-      tabSize,
-      theme,
-      autoCloseBrackets: "",
-    }),
-    query: makeEditor(queryEl, {
-      value: defaultQuery,
-      mode: "graphql",
-      tabSize,
-      theme,
-      autofocus: true,
-      autoCloseBrackets: "",
-    }),
-    compiledQuery: makeEditor(compiledQueryEl, {
-      mode: "javascript",
-      tabSize,
-      theme,
-      lineNumbers: true,
-      readOnly: true,
-      gutters: showDebuggingTools
-        ? ["breakpoints", "CodeMirror-linenumbers"]
-        : ["CodeMirror-linenumbers"],
-    }),
-    exectionResult: makeEditor(exectionResultEl, {
-      mode: "javascript",
-      tabSize,
-      theme,
-    }),
-  };
+export const defaultVariables = `
+{
+  "id": "foo"
 }
+`.trim();

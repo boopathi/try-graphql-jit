@@ -33,10 +33,13 @@ interface SourceEdit {
 /**
  * Adds synchronous checkpoint calls to statements and selected expressions
  * without changing their line numbers. The generated executor always receives
- * `__context`, which carries the playground's debug controller at execution
- * time.
+ * context parameter (`contextName`), which carries the playground's debug
+ * controller at execution time.
  */
-export function instrumentGeneratedSource(source: string): {
+export function instrumentGeneratedSource(
+  source: string,
+  contextName = "__context",
+): {
   source: string;
   breakpoints: BreakpointLocation[];
 } {
@@ -79,7 +82,8 @@ export function instrumentGeneratedSource(source: string): {
 
   const edits = breakpoints
     .reduce<SourceEdit[]>(
-      (allEdits, breakpoint) => allEdits.concat(createSourceEdits(breakpoint)),
+      (allEdits, breakpoint) =>
+        allEdits.concat(createSourceEdits(breakpoint, contextName)),
       [],
     )
     .sort((a, b) => b.offset - a.offset);
@@ -103,12 +107,15 @@ export function instrumentGeneratedSource(source: string): {
   };
 }
 
-function createSourceEdits(breakpoint: InstrumentedBreakpoint): SourceEdit[] {
+function createSourceEdits(
+  breakpoint: InstrumentedBreakpoint,
+  contextName: string,
+): SourceEdit[] {
   // The evaluator is created at the source position, so its direct eval sees
   // the same lexical scope as the paused expression. The Error is likewise
   // created lazily at the call site, giving the UI a useful virtual-source
   // stack without constructing an Error at every unchecked expression.
-  const checkpoint = `__context.context.__graphqlJitDebug.checkpoint(${breakpoint.id}, __graphqlJitWatchExpression => eval(__graphqlJitWatchExpression), () => new Error().stack)`;
+  const checkpoint = `${contextName}.context.__graphqlJitDebug.checkpoint(${breakpoint.id}, __graphqlJitWatchExpression => eval(__graphqlJitWatchExpression), () => new Error().stack)`;
 
   if (breakpoint.kind === "statement") {
     return [{ offset: breakpoint.start, text: `${checkpoint}; ` }];

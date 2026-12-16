@@ -1,5 +1,6 @@
 import PromiseWorker from "./promise-worker";
 import { supportsGraphqlJitDebugging } from "./graphql-jit-version";
+import type { Inspection } from "./worker";
 import {
   DEBUG_COMMAND_CONTINUE,
   DEBUG_COMMAND_INDEX,
@@ -52,10 +53,11 @@ window.addEventListener("load", () => {
   }
 });
 
-interface CompileReply {
+export interface CompileReply {
   compiledQuery: string;
   ready: boolean;
   breakpoints: BreakpointLocation[];
+  inspection: Inspection;
 }
 
 interface RunReply {
@@ -75,7 +77,10 @@ export function compileQuery(
   });
 }
 
-export function runCompiledQuery(breakpointIds: number[]): Promise<RunReply> {
+export function runCompiledQuery(
+  breakpointIds: number[],
+  variables: string,
+): Promise<RunReply> {
   return new Promise((resolve, reject) => {
     let isCancelled = false;
     let isFulfilled = false;
@@ -102,7 +107,7 @@ export function runCompiledQuery(breakpointIds: number[]): Promise<RunReply> {
     isFirstRun = false;
 
     getWorker()
-      .postMessage<RunReply>({ type: "run", breakpointIds })
+      .postMessage<RunReply>({ type: "run", breakpointIds, variables })
       .then((reply) => {
         if (!isCancelled) {
           isFulfilled = true;

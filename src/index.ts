@@ -1,4 +1,6 @@
-import makeEditors from "./editor";
+import { makeEditor } from "./editor";
+import { Workbench } from "./workbench";
+import { setupResultPanel } from "./result-panel";
 import { supportsGraphqlJitDebugging } from "./graphql-jit-version";
 import {
   CALL_STACK_LIST,
@@ -9,7 +11,16 @@ import {
   DEBUG_RUN_TO_COMPLETION_BUTTON,
   DEBUG_STATUS,
   DEBUG_STEP_BUTTON,
+  EXECUTION_RESULT_ELEMENT,
+  FILE_LIST,
+  RESULT_PANEL,
+  RESULT_RESIZE,
+  RESULT_TOGGLE,
   RUN_BUTTON,
+  SIDEBAR,
+  SIDEBAR_TOGGLE,
+  TAB_BAR,
+  TAB_SURFACES,
   THEME_TOGGLE,
   WATCH_FORM,
   WATCH_INPUT,
@@ -26,15 +37,17 @@ import {
   runCompiledQuery,
 } from "./execute";
 import type { BreakpointLocation, DebugWatchValue } from "./debug-protocol";
+import type { StageOutputs } from "./worker";
 import * as Codemirror from "codemirror";
 import {
-  Braces,
   ChevronDown,
   Eraser,
   createIcons,
   ExternalLink,
   FastForward,
   MoonStar,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
   RedoDot,
   StepForward,
@@ -65,12 +78,13 @@ export default function main() {
 
   createIcons({
     icons: {
-      Braces,
       ChevronDown,
       Eraser,
       ExternalLink,
       FastForward,
       MoonStar,
+      PanelLeftClose,
+      PanelLeftOpen,
       Play,
       RedoDot,
       StepForward,
@@ -78,7 +92,40 @@ export default function main() {
     },
   });
 
-  const editors = makeEditors(supportsGraphqlJitDebugging);
+  let resultPanel: ReturnType<typeof setupResultPanel> | undefined;
+  const workbench = new Workbench({
+    fileList: $<HTMLElement>(FILE_LIST),
+    tabBar: $<HTMLElement>(TAB_BAR),
+    surfaces: $<HTMLElement>(TAB_SURFACES),
+    showDebuggingTools: supportsGraphqlJitDebugging,
+    // The plan view needs the height, so it opens with the result panel
+    // collapsed. Running reveals it again.
+    onKindChange: (kind) => {
+      if (kind === "ir") resultPanel?.collapse();
+    },
+  });
+  const editors = {
+    query: workbench.editor("document.gql"),
+    schema: workbench.editor("schema.gql"),
+    resolvers: workbench.editor("resolvers.js"),
+    variables: workbench.editor("variables.json"),
+    compiledQuery: workbench.editor("document-compiled.js"),
+    exectionResult: makeEditor($<HTMLElement>(EXECUTION_RESULT_ELEMENT), {
+      mode: "javascript",
+      readOnly: true,
+    }),
+  };
+  editors.exectionResult.editor.setSize(null, "100%");
+  resultPanel = setupResultPanel({
+    panel: $<HTMLElement>(RESULT_PANEL),
+    handle: $<HTMLElement>(RESULT_RESIZE),
+    toggle: $<HTMLButtonElement>(RESULT_TOGGLE),
+    onResize: () =>
+      requestAnimationFrame(() => {
+        editors.exectionResult.editor.refresh();
+        workbench.refreshActive();
+      }),
+  });
   const compileButton = $<HTMLButtonElement>(COMPILE_BUTTON);
   const runButton = $<HTMLButtonElement>(RUN_BUTTON);
   const clearBreakpointsButton = $<HTMLButtonElement>(CLEAR_BREAKPOINTS_BUTTON);
@@ -94,19 +141,14 @@ export default function main() {
   const watchList = $<HTMLUListElement>(WATCH_LIST);
   const callStackList = $<HTMLUListElement>(CALL_STACK_LIST);
   const themeToggle = $<HTMLButtonElement>(THEME_TOGGLE);
-  const sourceEditors = {
-    query: editors.query.editor,
-    schema: editors.schema.editor,
-    resolvers: editors.resolvers.editor,
-  };
-  const workspaceEditors = [
+  const sidebar = $<HTMLElement>(SIDEBAR);
+  const sidebarToggle = $<HTMLButtonElement>(SIDEBAR_TOGGLE);
+  const sourceEditors = [
     editors.query.editor,
     editors.schema.editor,
     editors.resolvers.editor,
-    editors.compiledQuery.editor,
-    editors.exectionResult.editor,
+    editors.variables.editor,
   ];
-  const sourceEditorBreakpoint = window.matchMedia("(max-width: 700px)");
   let theme = readTheme();
   let sourceVersion = 0;
   let compiledSourceVersion: number | undefined;
@@ -121,7 +163,6 @@ export default function main() {
   let pausedLine: number | undefined;
   let isDebugPaused = false;
   let pauseVersion = 0;
-  let hasOpenedDebugInspectors = false;
   let isEvaluatingWatches = false;
   let nextWatchId = 0;
   let callStack: CallStackFrame[] = [];
@@ -131,31 +172,14 @@ export default function main() {
   let hoveredIdentifierMarker: Codemirror.TextMarker | undefined;
   const hoverTooltip = makeHoverTooltip();
   const watchedExpressions: WatchedExpression[] = [];
-  const sourceAccordions = (Object.keys(sourceEditors) as SourceEditor[]).map(
-    (source) => makeCollapsibleSection(source, sourceEditors[source]),
-  );
-  const watchSection = makeCollapsibleSection("watch");
-  const callStackSection = makeCollapsibleSection("call-stack");
-  const collapsibleSections = supportsGraphqlJitDebugging
-    ? [...sourceAccordions, watchSection, callStackSection]
-    : sourceAccordions;
-
-  collapsibleSections.forEach((section) => {
-    section.button.addEventListener("click", () => {
-      if (sourceEditorBreakpoint.matches) return;
-
-      setCollapsibleSectionExpanded(
-        section,
-        !section.accordion.classList.contains("is-expanded"),
-      );
-    });
-  });
-
-  sourceEditorBreakpoint.addEventListener("change", syncSourceLayout);
-  syncSourceLayout();
   setTheme(theme);
+  setSidebarHidden(readSidebarHidden());
   renderWatchList();
   renderCallStack();
+
+  sidebarToggle.addEventListener("click", () => {
+    setSidebarHidden(!sidebar.hidden);
+  });
 
   themeToggle.addEventListener("click", () => {
     theme = theme === "dark" ? "light" : "dark";
@@ -256,9 +280,10 @@ export default function main() {
     focusCompiledSource(frame);
   });
 
-  Object.values(sourceEditors).forEach((editor) => {
+  sourceEditors.forEach((editor) => {
     editor.on("change", () => {
       sourceVersion += 1;
+      if (compiledSourceVersion !== undefined) workbench.setStale(true);
       updateRunButton();
     });
   });
@@ -418,11 +443,17 @@ export default function main() {
         return;
       }
 
-      editors.compiledQuery.editor.getDoc().setValue(reply.compiledQuery);
       compiledQuerySource = reply.compiledQuery;
+      workbench.setGenerated({
+        "document-compiled.js": reply.compiledQuery,
+        "document-compiled.ir": irContent(reply.inspection.query),
+        "coercer-compiled.ir": irContent(reply.inspection.variables),
+        "coercer-compiled.js": reply.inspection.variables?.js,
+      });
       setBreakpointLocations(reply.breakpoints);
       if (reply.ready) {
         compiledSourceVersion = versionBeingCompiled;
+        workbench.open("document-compiled.js");
       }
     } catch (e) {
       if (versionBeingCompiled !== sourceVersion) {
@@ -430,10 +461,9 @@ export default function main() {
       }
 
       const error = e instanceof Error ? e : new Error(String(e));
-      editors.compiledQuery.editor
-        .getDoc()
-        .setValue(error.message + "\n" + error.stack);
       compiledQuerySource = error.message + "\n" + error.stack;
+      workbench.setGenerated({ "document-compiled.js": compiledQuerySource });
+      workbench.open("document-compiled.js");
       setBreakpointLocations([]);
     } finally {
       compileButton.disabled = false;
@@ -448,6 +478,13 @@ export default function main() {
   runButton.addEventListener("click", async () => {
     if (compiledSourceVersion !== sourceVersion) return;
 
+    const variablesError = checkVariables(getValue(editors.variables));
+    if (variablesError) {
+      editors.exectionResult.editor.getDoc().setValue(variablesError);
+      resultPanel.reveal();
+      return;
+    }
+
     isRunning = true;
     setDebugPaused(false);
     editors.exectionResult.editor.getDoc().setValue("");
@@ -458,14 +495,19 @@ export default function main() {
     updateRunButton();
 
     try {
-      const reply = await runCompiledQuery(getActiveBreakpointIds());
+      const reply = await runCompiledQuery(
+        getActiveBreakpointIds(),
+        getValue(editors.variables),
+      );
       editors.exectionResult.editor.getDoc().setValue(reply.executionResult);
+      resultPanel.reveal();
     } catch (e) {
       compiledSourceVersion = undefined;
       const error = e instanceof Error ? e : new Error(String(e));
       editors.exectionResult.editor
         .getDoc()
         .setValue(error.message + "\n" + error.stack);
+      resultPanel.reveal();
     } finally {
       isRunning = false;
       setDebugPaused(false);
@@ -479,60 +521,19 @@ export default function main() {
 
   (window as any).editors = editors;
 
-  function makeCollapsibleSection(
-    id: string,
-    editor?: Codemirror.Editor,
-  ): CollapsibleSection {
-    const button = $<HTMLButtonElement>(`${id}-trigger`);
-    return {
-      button,
-      panel: $<HTMLElement>(`${id}-panel`),
-      accordion: button.closest<HTMLElement>(".editor-accordion")!,
-      editor,
-    };
-  }
-
-  function syncSourceLayout() {
-    const isMobile = sourceEditorBreakpoint.matches;
-
-    workspaceEditors.forEach((editor) => {
-      editor.setOption("viewportMargin", isMobile ? Infinity : 10);
-      editor.setSize(null, isMobile ? "auto" : "100%");
+  function setSidebarHidden(hidden: boolean) {
+    sidebar.hidden = hidden;
+    const label = hidden ? "Show the sidebar" : "Hide the sidebar";
+    sidebarToggle.setAttribute("aria-expanded", String(!hidden));
+    sidebarToggle.setAttribute("aria-label", label);
+    sidebarToggle.title = label;
+    sidebarToggle.classList.toggle("is-collapsed", hidden);
+    window.localStorage.setItem("sidebar", hidden ? "hidden" : "shown");
+    // The editors are wider or narrower now.
+    requestAnimationFrame(() => {
+      workbench.refreshActive();
+      editors.exectionResult.editor.refresh();
     });
-
-    if (isMobile) {
-      collapsibleSections.forEach((section) => {
-        section.button.disabled = true;
-        setCollapsibleSectionExpanded(section, true);
-      });
-      requestAnimationFrame(() => {
-        workspaceEditors.forEach((editor) => editor.refresh());
-      });
-      return;
-    }
-
-    collapsibleSections.forEach((section) => {
-      section.button.disabled = false;
-      if (
-        section.editor &&
-        section.accordion.classList.contains("is-expanded")
-      ) {
-        requestAnimationFrame(() => section.editor!.refresh());
-      }
-    });
-  }
-
-  function setCollapsibleSectionExpanded(
-    section: CollapsibleSection,
-    isExpanded: boolean,
-  ) {
-    section.button.setAttribute("aria-expanded", String(isExpanded));
-    section.accordion.classList.toggle("is-expanded", isExpanded);
-    section.panel.hidden = !isExpanded;
-
-    if (isExpanded && section.editor) {
-      requestAnimationFrame(() => section.editor!.refresh());
-    }
   }
 
   function setTheme(nextTheme: Theme) {
@@ -1386,15 +1387,7 @@ export default function main() {
     }
     callStack = isPaused ? getCallStackFrames(stack, breakpointId) : [];
     isShowingInternalCallStackFrames = false;
-    if (
-      isPaused &&
-      !hasOpenedDebugInspectors &&
-      !sourceEditorBreakpoint.matches
-    ) {
-      setCollapsibleSectionExpanded(watchSection, true);
-      setCollapsibleSectionExpanded(callStackSection, true);
-      hasOpenedDebugInspectors = true;
-    }
+    if (isPaused) workbench.open("document-compiled.js");
     pausedBreakpointId = isPaused ? breakpointId : undefined;
     if (isPaused && line !== undefined) {
       expandedBreakpointLine = line;
@@ -1432,15 +1425,7 @@ export default function main() {
   }
 }
 
-type SourceEditor = "query" | "schema" | "resolvers";
 type Theme = "dark" | "light";
-
-interface CollapsibleSection {
-  button: HTMLButtonElement;
-  panel: HTMLElement;
-  accordion: HTMLElement;
-  editor?: Codemirror.Editor;
-}
 
 interface WatchedExpression {
   id: number;
@@ -1648,6 +1633,28 @@ function formatCallStackLocation(frame: CallStackFrame) {
 
 function readTheme(): Theme {
   return window.localStorage.getItem("theme") === "light" ? "light" : "dark";
+}
+
+function readSidebarHidden() {
+  return window.localStorage.getItem("sidebar") === "hidden";
+}
+
+function irContent(stage: StageOutputs | undefined) {
+  return stage ? { plan: JSON.parse(stage.ir), bytes: stage.wire } : undefined;
+}
+
+/** A message when variables.json cannot be used as the variables, else undefined. */
+function checkVariables(text: string) {
+  if (!text.trim()) return undefined;
+  try {
+    const value: unknown = JSON.parse(text);
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      return "variables.json must contain a JSON object.";
+    }
+  } catch (error) {
+    return `variables.json is not valid JSON: ${error instanceof Error ? error.message : error}`;
+  }
+  return undefined;
 }
 
 function getValue(e: { editor: Codemirror.Editor }) {

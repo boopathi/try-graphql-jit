@@ -49,14 +49,22 @@ export function formatAndInstrumentGeneratedSource(source: string): string {
 
   // graphql-jit calls this formatter for its variable coercer too. That source
   // has no execution context, so only instrument the query executor.
-  if (!/function\s+query\s*\(\s*__context\b/.test(formattedSource)) {
+  const contextName = getExecutorContextName(formattedSource);
+  if (!contextName) {
     return formattedSource;
   }
 
-  const instrumented = instrumentGeneratedSource(formattedSource);
+  const instrumented = instrumentGeneratedSource(formattedSource, contextName);
   latestBreakpointLocations = instrumented.breakpoints;
   latestViewerSource = formattedSource;
   return instrumented.source;
+}
+
+const EXECUTOR_SIGNATURE = /function\s+query\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/;
+
+/** The parameter that holds the execution context: `c` in 0.11, `__context` before. */
+function getExecutorContextName(source: string) {
+  return EXECUTOR_SIGNATURE.exec(source)?.[1];
 }
 
 export function resetBreakpointLocations() {

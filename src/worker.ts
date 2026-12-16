@@ -16,6 +16,8 @@ interface CompileMessage {
 interface RunMessage {
   type: "run";
   breakpointIds: number[];
+  /** The text of variables.json. */
+  variables: string;
 }
 
 type Message = CompileMessage | RunMessage;
@@ -24,6 +26,19 @@ interface CompileReply {
   compiledQuery: string;
   ready: boolean;
   breakpoints: BreakpointLocation[];
+  inspection: Inspection;
+}
+
+export interface StageOutputs {
+  ir: string;
+  /** The plan bytes. Decoded and drawn by the page. */
+  wire: Uint8Array;
+  js: string;
+}
+
+export interface Inspection {
+  query?: StageOutputs;
+  variables?: StageOutputs;
 }
 
 interface RunReply {
@@ -126,6 +141,7 @@ async function compile(message: CompileMessage): Promise<CompileReply> {
       compiledQuery: JSON.stringify(compiledQuery, null, 2),
       ready: false,
       breakpoints: [],
+      inspection: {},
     };
   }
 
@@ -142,7 +158,35 @@ async function compile(message: CompileMessage): Promise<CompileReply> {
       : jsCode,
     ready: true,
     breakpoints: debugFormatter?.getBreakpointLocations() ?? [],
+    inspection: getInspection(compiledQuery as unknown as DebugFields),
   };
+}
+
+const FIELD = "__DO_NOT_USE_THIS_OR_YOU_WILL_BE_FIRED_";
+type DebugFields = Record<string, unknown>;
+
+function getInspection(compiled: DebugFields): Inspection {
+  const field = (name: string) => compiled[FIELD + name];
+  const stage = (prefix: string, js: unknown): StageOutputs | undefined => {
+    const ir = field(prefix + "ir");
+    const wire = field(prefix + "irwire");
+    if (ir === undefined || !(wire instanceof Uint8Array)) return undefined;
+    return {
+      ir: JSON.stringify(ir, replaceNonFinite, 2),
+      wire,
+      js: typeof js === "string" ? js : "",
+    };
+  };
+  return {
+    query: stage("", field("compilation")),
+    variables: stage("variables_", field("variables_compilation")),
+  };
+}
+
+function replaceNonFinite(_: string, value: unknown) {
+  return typeof value === "number" && !Number.isFinite(value)
+    ? String(value)
+    : value;
 }
 
 function getSourceURLSuffix(source: string) {
@@ -150,17 +194,34 @@ function getSourceURLSuffix(source: string) {
   return sourceURLStart === -1 ? "" : source.slice(sourceURLStart);
 }
 
+function parseVariables(text: string): Record<string, unknown> {
+  if (!text.trim()) return {};
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    throw new Error(
+      `variables.json is not valid JSON: ${error instanceof Error ? error.message : error}`,
+    );
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("variables.json must contain a JSON object.");
+  }
+  return value as Record<string, unknown>;
+}
+
 async function run(message: RunMessage): Promise<RunReply> {
   if (!cachedCompilation) {
     throw new Error("No compiled query is available. Compile the query first.");
   }
 
+  const variables = parseVariables(message.variables);
   debugController?.configure(message.breakpointIds);
   const execStart = performance.now();
   const executionResult = await cachedCompilation.compiledQuery.query(
     {},
     debugController ? { __graphqlJitDebug: debugController } : {},
-    {},
+    variables,
   );
   const executeTime =
     performance.now() - execStart - (debugController?.getPausedDuration() ?? 0);
